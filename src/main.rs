@@ -30,6 +30,8 @@ struct SttRequest {
     audio: Option<String>,
     audio_url: Option<String>,
     filename: Option<String>,
+    response_format: Option<String>,
+    timestamps: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -70,6 +72,8 @@ async fn transcribe(
         serde_json::json!({
             "audio": audio,
             "filename": req.filename.unwrap_or_else(|| "input.wav".to_string()),
+            "response_format": req.response_format.unwrap_or_else(|| "text".to_string()),
+            "timestamps": req.timestamps.unwrap_or(false),
         })
     } else if let Some(audio_url) = req.audio_url {
         serde_json::json!({ "audio_url": audio_url })

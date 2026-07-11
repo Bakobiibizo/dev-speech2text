@@ -8,6 +8,12 @@ COPY Cargo.toml ./
 COPY src ./src
 RUN cargo build --release
 
+FROM debian:bookworm AS whisper-builder
+RUN apt-get update && apt-get install -y --no-install-recommends git cmake build-essential ca-certificates
+RUN git clone --depth=1 https://github.com/ggerganov/whisper.cpp.git /src \
+ && cmake -S /src -B /src/build -DCMAKE_BUILD_TYPE=Release \
+ && cmake --build /src/build --config Release -j"$(nproc)"
+
 # Runtime image
 FROM debian:bookworm-slim
 
@@ -22,9 +28,12 @@ WORKDIR /app
 
 # Copy Rust binary
 COPY --from=builder /build/target/release/dev-speech2text /app/proxy
+COPY proxy-healthcheck /app/proxy-healthcheck
+RUN chmod +x /app/proxy-healthcheck
 
 # Copy backend code
 COPY backend/ /app/backend/
+COPY --from=whisper-builder /src/build/bin/whisper-cli /opt/whisper/whisper-cli
 
 # Install Python dependencies
 RUN python3 -m pip install --no-cache-dir --break-system-packages \
@@ -40,9 +49,14 @@ ENV BACKEND_ARGS="-m uvicorn api:app --host 0.0.0.0 --port 8100"
 ENV BACKEND_WORKDIR=/app/backend
 ENV BACKEND_PORT=8100
 ENV BACKEND_HEALTH_PATH=/health
-ENV WHISPER_DIR=/app/backend
+ENV WHISPER_DIR=/opt/whisper
+ENV WHISPER_BINARY=/opt/whisper/whisper-cli
+ENV WHISPER_MODEL=/models/ggml-base.en.bin
 ENV PRELOAD=true
 
 EXPOSE 7100
+
+VOLUME ["/models"]
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD ["/app/proxy-healthcheck"]
 
 CMD ["/app/proxy"]

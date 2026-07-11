@@ -3,14 +3,14 @@ use std::sync::Arc;
 
 use axum::{
     extract::{DefaultBodyLimit, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::IntoResponse,
     routing::{get, post},
     Json, Router,
 };
 use reqwest::Client;
-use tokio::net::TcpListener;
 use serde::{Deserialize, Serialize};
+use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 use tower_http::cors::CorsLayer;
 use tracing::{error, info};
@@ -45,7 +45,12 @@ async fn health() -> &'static str {
 
 async fn ready(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let ready = *state.ready.read().await;
-    (StatusCode::OK, Json(ReadyStatus { ready }))
+    let status = if ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(ReadyStatus { ready }))
 }
 
 async fn warm(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -63,8 +68,12 @@ async fn warm(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 
 async fn transcribe(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(req): Json<SttRequest>,
 ) -> impl IntoResponse {
+    if !authorized(&state, &headers) {
+        return (StatusCode::UNAUTHORIZED, "invalid API key".to_string());
+    }
     let url = format!("{}/transcribe", state.config.backend_url);
 
     // Prefer inline audio payload; fall back to URL if provided
@@ -84,7 +93,11 @@ async fn transcribe(
         );
     };
 
-    match state.client.post(&url).json(&payload).send().await {
+    let mut request = state.client.post(&url).json(&payload);
+    if let Some(key) = &state.config.api_key {
+        request = request.header("x-api-key", key);
+    }
+    match request.send().await {
         Ok(resp) => {
             let status = resp.status();
             match resp.text().await {
@@ -158,16 +171,35 @@ async fn main() {
             error!("Invalid bind address: {}", e);
             SocketAddr::from(([0, 0, 0, 0], 7100))
         });
-    info!("listening on {}, proxying to {}", addr, state.config.backend_url);
+    info!(
+        "listening on {}, proxying to {}",
+        addr, state.config.backend_url
+    );
     let listener = TcpListener::bind(&addr).await.unwrap();
     axum::serve(listener, app).await.unwrap();
 }
 
 async fn call_backend_health(state: &AppState) -> Result<(), String> {
-    let url = format!("{}/health", state.config.backend_url);
-    match state.client.get(url).send().await {
+    let url = format!("{}/ready", state.config.backend_url);
+    let mut request = state.client.get(url);
+    if let Some(key) = &state.config.api_key {
+        request = request.header("x-api-key", key);
+    }
+    match request.send().await {
         Ok(resp) if resp.status().is_success() => Ok(()),
         Ok(_) => Err("backend unhealthy".to_string()),
         Err(e) => Err(e.to_string()),
     }
+}
+
+fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
+    let Some(expected) = &state.config.api_key else {
+        return true;
+    };
+    let direct = headers.get("x-api-key").and_then(|v| v.to_str().ok());
+    let bearer = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    direct == Some(expected.as_str()) || bearer == Some(expected.as_str())
 }

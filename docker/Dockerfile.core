@@ -44,9 +44,9 @@ RUN git clone --depth=1 https://github.com/ggerganov/whisper.cpp.git /tmp/whispe
  && make -j"$(nproc)" \
  && bash models/download-ggml-model.sh base.en \
  && mkdir -p /opt/whisper \
- && mv /tmp/whisper.cpp/build/bin/main /opt/whisper/main \
+ && cp /tmp/whisper.cpp/build/bin/whisper-cli /opt/whisper/whisper-cli \
  && mv /tmp/whisper.cpp/models/ggml-base.en.bin /opt/whisper/ggml-base.en.bin \
- && chmod +x /opt/whisper/main
+ && chmod +x /opt/whisper/whisper-cli
 
 RUN pip install --no-cache-dir --no-deps --upgrade setuptools wheel \
 && pip install --no-cache-dir --no-deps --no-build-isolation "git+https://github.com/pytorch/audio@release/2.9" \
